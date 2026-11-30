@@ -410,7 +410,7 @@
         <button id="addNurseBtn" type="button" class="primary">新增護理師</button>
         <button id="saveNurseCloudBtn" type="button" class="secondary">儲存名單到雲端</button>
       </div>
-      <div class="note">排班規則：F、G 組為屏東組，選單僅提供「-- 未排 --」、「怡玫」及「其他（自行輸入名字）」；E 組可選所有人（含怡玫）；A～D 組只有在當天其他名字都被選走時才開放選取「怡玫」。「允許跨組支援」開關會與雲端同步，大家看到的一樣。</div>
+      <div class="note">排班規則：F、G 組為屏東組，選單僅提供「-- 未排 --」、「怡玫」及「其他（自行輸入名字）」；E 組在當天 F、G 組尚未選走「怡玫」時可選所有人（含怡玫），若 F 或 G 組已選走「怡玫」則 E 組不可再選；A～D 組只有在當天其他名字都被選走且「怡玫」未被選走時才開放選取。「允許跨組支援」開關會與雲端同步，大家看到的一樣。</div>
     </div>
 
     <!-- 假日 -->
@@ -455,9 +455,9 @@
 
   <script>
     const API_URL = "https://script.google.com/macros/s/AKfycbx5fdOyJTZ5LFOev2v02fLaJkybxvRxj023QUaTPC53IvvbRL72YLt27sJGWvAX0O1B/exec";
-    const PINGTUNG_NURSE = "怡枚";
-    const PINGTUNG_GROUPS = new Set(["F", "G"]);      // 只能選未排、怡枚、或臨時輸入
-    const PINGTUNG_OPEN_GROUPS = new Set(["E"]);      // 所有人都能選，且可直接選怡枚
+    const PINGTUNG_NURSE = "怡玫";
+    const PINGTUNG_GROUPS = new Set(["F", "G"]);      // 只能選未排、怡玫、或臨時輸入
+    const PINGTUNG_OPEN_GROUPS = new Set(["E"]);      // 可直接選怡玫（但若 F/G 組已選走怡玫則不可選）
     const CUSTOM_OPTION_VALUE = "__CUSTOM_INPUT__";
 
     // 需要管理員密碼的動作（要和 Apps Script 的 ADMIN_ACTIONS 保持一致）
@@ -1261,6 +1261,11 @@
             }
           });
 
+          // 檢查 F、G 組當天是否已經有人選走「怡玫」
+          const isYimeiTakenByPtGroup = Array.from(PINGTUNG_GROUPS).some(
+            ptG => ptG !== group && dayData[ptG] === PINGTUNG_NURSE
+          );
+
           const blankOpt = document.createElement("option");
           blankOpt.value = "";
           blankOpt.textContent = "-- 未排 --";
@@ -1291,7 +1296,8 @@
             customTriggerOpt.textContent = "＋ 其他（自行輸入名字）...";
             select.appendChild(customTriggerOpt);
           } else {
-            // 其他組：A～D 只有在其他名字都被選走時才開放「怡玫」；E 組不受此限制
+            // 其他組：A～D 只有在其他名字都被選走時才開放「怡玫」；
+            // E 組平時可直接選「怡玫」，但若 F、G 組已選走「怡玫」則 E 組也不可選（除非開啟允許跨組支援）
             const otherNames = nurses.filter(n => n !== PINGTUNG_NURSE);
             const allOtherNamesTaken =
               otherNames.length > 0 && otherNames.every(n => takenByOthers.has(n));
@@ -1302,13 +1308,13 @@
             }
 
             choices.forEach(name => {
-              if (
-                name === PINGTUNG_NURSE &&
-                !PINGTUNG_OPEN_GROUPS.has(group) &&
-                !allOtherNamesTaken &&
-                name !== currentVal
-              ) {
-                return;
+              if (name === PINGTUNG_NURSE && name !== currentVal) {
+                if (isYimeiTakenByPtGroup && !allowCrossGroupSupport) {
+                  return;
+                }
+                if (!PINGTUNG_OPEN_GROUPS.has(group) && !allOtherNamesTaken && !allowCrossGroupSupport) {
+                  return;
+                }
               }
 
               const isTaken = takenByOthers.has(name) && name !== currentVal;
