@@ -241,6 +241,9 @@
     }
     td.conflict-cell { background: #fef08a !important; }
     .holiday-name { display: block; font-size: 11px; color: #b91c1c; font-weight: 600; margin-top: 2px; line-height: 1.25; }
+    td.leave-cell { background: #fecaca !important; }
+    .leave-note { display: block; font-size: 11px; color: #b91c1c; font-weight: 700; margin-top: 2px; }
+    .tag.leave-tag { background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; }
     .custom-note { display: block; font-size: 11px; color: #1d4ed8; font-weight: 600; margin-top: 2px; }
     .conflict-note { display: block; font-size: 11px; color: #9a3412; font-weight: 700; margin-top: 2px; }
     .avail-cell {
@@ -364,7 +367,7 @@
         <button id="removeGroupBtn" type="button" class="secondary icon-btn">－ 減少組別</button>
         <button id="clearMonthBtn" type="button" class="danger">清空本月排班</button>
       </div>
-      <div class="note">以上功能與下方的名單、假日編輯，僅管理員可見與操作。鎖定期間，除了「解除鎖定」之外的管理功能也會暫停，請先解除鎖定。</div>
+      <div class="note">以上功能與下方的名單、不可排班日期、假日編輯，僅管理員可見與操作。鎖定期間，除了「解除鎖定」之外的管理功能也會暫停，請先解除鎖定。</div>
     </div>
 
     <!-- 月份與工具列 -->
@@ -410,7 +413,20 @@
         <button id="addNurseBtn" type="button" class="primary">新增護理師</button>
         <button id="saveNurseCloudBtn" type="button" class="secondary">儲存名單到雲端</button>
       </div>
-      <div class="note">排班規則：F、G 組為屏東組，選單僅提供「-- 未排 --」、「怡玫」及「其他（自行輸入名字）」；E 組在當天 F、G 組尚未選走「怡玫」時可選所有人（含怡玫），若 F 或 G 組已選走「怡玫」則 E 組不可再選；A～D 組只有在當天其他名字都被選走且「怡玫」未被選走時才開放選取。「允許跨組支援」開關會與雲端同步，大家看到的一樣。</div>
+      <div class="note">排班規則：F、G 組為屏東組，選單僅提供「-- 未排 --」、「怡玫」及「其他（自行輸入名字）」；E 組在當天 F、G 組尚未選走「怡玫」時可選所有人（含怡玫），若 F 或 G 組已選走「怡玫」則 E 組不可再選；A～D 組只有在當天其他名字都被選走且「怡玫」未被選走時才開放選取。登記為不可排班的日期，各組都不能選該人員，開啟跨組支援時也一樣。「允許跨組支援」開關會與雲端同步，大家看到的一樣。</div>
+    </div>
+
+    <!-- 不可排班日期（僅管理員） -->
+    <div class="card" data-admin hidden>
+      <div class="card-title">不可排班日期（例如出國）</div>
+      <div id="leaveTags" class="tag-list"></div>
+      <div id="leaveForm" class="row-flex">
+        <label>姓名 <select id="leaveNameSelect"></select></label>
+        <label>開始 <input id="leaveStartInput" type="date" /></label>
+        <label>結束 <input id="leaveEndInput" type="date" /></label>
+        <button id="addLeaveBtn" type="button" class="primary">新增</button>
+      </div>
+      <div id="leaveNote" class="note"></div>
     </div>
 
     <!-- 假日 -->
@@ -444,7 +460,7 @@
   <!-- 管理員登入視窗 -->
   <dialog id="loginDialog">
     <h3>管理員登入</h3>
-    <p>請輸入管理員密碼，登入後才可使用鎖定、組別、名單與假日管理。</p>
+    <p>請輸入管理員密碼，登入後才可使用鎖定、組別、名單、不可排班日期與假日管理。</p>
     <input id="adminPasswordInput" type="password" placeholder="管理員密碼" autocomplete="current-password" />
     <div id="loginError" class="login-error"></div>
     <div class="dialog-actions">
@@ -459,6 +475,8 @@
     const PINGTUNG_GROUPS = new Set(["F", "G"]);      // 只能選未排、怡玫、或臨時輸入
     const PINGTUNG_OPEN_GROUPS = new Set(["E"]);      // 可直接選怡玫（但若 F/G 組已選走怡玫則不可選）
     const CUSTOM_OPTION_VALUE = "__CUSTOM_INPUT__";
+    const PINGTUNG_ALIASES = ["怡枚"];                 // 視為同一人的舊寫法（要和 Apps Script 一致）
+    const LEAVE_LABEL = "不可排";                     // 不可排班的標示文字，想改成「出國」等字樣只改這裡
 
     // 需要管理員密碼的動作（要和 Apps Script 的 ADMIN_ACTIONS 保持一致）
     const ADMIN_ACTIONS = new Set([
@@ -467,7 +485,9 @@
       "setAllowCrossGroupSupport",
       "clearMonth",
       "saveStaff",
-      "saveHoliday"
+      "saveHoliday",
+      "saveLeave",
+      "deleteLeave"
     ]);
 
     const POLL_MS = 15000;            // 自動同步間隔
@@ -509,6 +529,8 @@
     let groupCount = 7;
     let monthSchedule = {};
     let cloudHolidays = {};
+    let leaves = [];                  // 不可排班日期：[{ name, start, end }]
+    let leaveSupported = false;       // 後端是否已更新到支援不可排班日期
     let allowCrossGroupSupport = false;
     let isLocked = false;
     let isAdmin = false;
@@ -544,6 +566,13 @@
     const adminChip = document.getElementById("adminChip");
     const adminBtn = document.getElementById("adminBtn");
     const syncInfo = document.getElementById("syncInfo");
+    const leaveTagsEl = document.getElementById("leaveTags");
+    const leaveForm = document.getElementById("leaveForm");
+    const leaveNote = document.getElementById("leaveNote");
+    const leaveNameSelect = document.getElementById("leaveNameSelect");
+    const leaveStartInput = document.getElementById("leaveStartInput");
+    const leaveEndInput = document.getElementById("leaveEndInput");
+    const addLeaveBtn = document.getElementById("addLeaveBtn");
     const holidayDateInput = document.getElementById("holidayDateInput");
     const holidayNameInput = document.getElementById("holidayNameInput");
     const monthHolidayTagsEl = document.getElementById("monthHolidayTags");
@@ -574,6 +603,57 @@
 
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function isTrue(v) {
+      return v === true || String(v).toLowerCase() === "true";
+    }
+
+    /* ---------- 排班規則（要和 Apps Script 保持一致） ---------- */
+    // 比對用：去掉空格、統一全形半形，並把怡玫的舊寫法視為同一人
+    function cleanName(v) {
+      const name = String(v == null ? "" : v).normalize("NFKC").replace(/\s+/g, "");
+      return PINGTUNG_ALIASES.includes(name) ? PINGTUNG_NURSE : name;
+    }
+
+    // 顯示與儲存用：和名單上是同一人時，一律用名單上的寫法
+    function canonName(v, staff) {
+      const key = cleanName(v);
+      if (!key) return "";
+      if (key === PINGTUNG_NURSE) return PINGTUNG_NURSE;
+      return staff.find(n => cleanName(n) === key) || String(v).trim();
+    }
+
+    // 某天不可排班的人（開始日與結束日都算）
+    function namesOffOn(ymd) {
+      return new Set(leaves.filter(l => l.start <= ymd && ymd <= l.end).map(l => cleanName(l.name)));
+    }
+
+    // 可以排回傳 ""，不行就回傳原因
+    function checkCellRule(dayData, group, value, ymd) {
+      const name = cleanName(value);
+      if (!name) return "";
+      const groups = getGroups();
+      const off = namesOffOn(ymd);
+      if (off.has(name)) return `「${value}」這天${LEAVE_LABEL}，請改選其他人。`;
+      if (allowCrossGroupSupport) return "";   // 跨組支援只放寬重複與怡玫的順序，不放寬不可排班日期
+
+      const taken = new Map();
+      groups.forEach(g => {
+        const n = cleanName(dayData[g]);
+        if (g !== group && n) taken.set(n, g);
+      });
+      if (taken.has(name)) {
+        return `「${value}」今天已排在 ${taken.get(name)} 組；如需跨組支援，請先由管理員開啟「允許跨組支援」。`;
+      }
+      if (name === PINGTUNG_NURSE && !PINGTUNG_GROUPS.has(group) && !PINGTUNG_OPEN_GROUPS.has(group)) {
+        const free = nurses.filter(n => {
+          const key = cleanName(n);
+          return key !== PINGTUNG_NURSE && !taken.has(key) && !off.has(key);
+        });
+        if (free.length > 0) return `還有其他人可排，${group} 組暫時不能選「${PINGTUNG_NURSE}」。`;
+      }
+      return "";
     }
 
     function getYM() {
@@ -698,7 +778,11 @@
         document.getElementById("removeGroupBtn"),
         holidayDateInput,
         holidayNameInput,
-        document.getElementById("addHolidayBtn")
+        document.getElementById("addHolidayBtn"),
+        leaveNameSelect,
+        leaveStartInput,
+        leaveEndInput,
+        addLeaveBtn
       ];
       lockableAdminControls.forEach(el => { if (el) el.disabled = isLocked; });
       document.getElementById("clearMonthBtn").disabled = isLocked || !dataReady;
@@ -774,6 +858,7 @@
         allowCrossGroupSupport: false,
         schedule: {},
         holidays: null,
+        leaves: null,
         signature: ""
       };
 
@@ -789,8 +874,8 @@
         out.groupCount = Number(data.groupCount);
       }
 
-      out.isLocked = Boolean(data.isLocked);
-      out.allowCrossGroupSupport = Boolean(data.allowCrossGroupSupport);
+      out.isLocked = isTrue(data.isLocked);
+      out.allowCrossGroupSupport = isTrue(data.allowCrossGroupSupport);
 
       const rawSchedule = data.schedule ?? data.data ?? data.rows ?? {};
       out.schedule = normalizeSchedule(rawSchedule, getGroupsByCount(out.groupCount || groupCount));
@@ -800,13 +885,30 @@
         out.holidays = rawHolidays;
       }
 
+      if (Array.isArray(data.leaves)) {
+        const isYmd = v => /^\d{4}-\d{2}-\d{2}$/.test(v);
+        out.leaves = data.leaves
+          .map(l => ({ name: String(l.name || "").trim(), start: String(l.start || ""), end: String(l.end || "") }))
+          .filter(l => l.name && isYmd(l.start) && isYmd(l.end));
+      }
+
+      if (out.nurses) {
+        out.nurses = [...new Set(out.nurses.map(n => cleanName(n) === PINGTUNG_NURSE ? PINGTUNG_NURSE : n))];
+      }
+
+      const staffForNames = out.nurses || nurses;
+      Object.values(out.schedule).forEach(dayData => {
+        Object.keys(dayData).forEach(g => { dayData[g] = canonName(dayData[g], staffForNames); });
+      });
+
       out.signature = JSON.stringify([
         out.nurses,
         out.groupCount,
         out.isLocked,
         out.allowCrossGroupSupport,
         out.schedule,
-        out.holidays
+        out.holidays,
+        out.leaves
       ]);
       return out;
     }
@@ -818,6 +920,8 @@
       allowCrossGroupSupport = parsed.allowCrossGroupSupport;
       monthSchedule = parsed.schedule;
       if (parsed.holidays) cloudHolidays = parsed.holidays;
+      leaveSupported = Boolean(parsed.leaves);
+      leaves = parsed.leaves || [];
       loadedYm = ym;
       dataReady = true;
       loadError = false;
@@ -919,6 +1023,26 @@
       try { sessionStorage.removeItem("nurse_admin_pwd"); } catch (e) { /* 忽略 */ }
     }
 
+    // 儲存失敗後強制重抓最新資料；抓不到就隔幾秒再試，最多 3 次
+    let resyncRunning = false;
+    async function resyncAfterFailure() {
+      if (resyncRunning) return;
+      resyncRunning = true;
+      try {
+        for (const waitMs of [0, 2000, 5000]) {
+          if (waitMs) await new Promise(r => setTimeout(r, waitMs));
+          while (pendingSaves > 0) await new Promise(r => setTimeout(r, 200));
+          const before = appliedId;
+          await callApiGet(true, true);
+          if (appliedId > before) return;
+        }
+        setStatus("無法取得最新資料，請按「重新整理」", "err");
+        showToast("無法取得最新的雲端資料，請檢查網路後按「🔄 重新整理」。", "err");
+      } finally {
+        resyncRunning = false;
+      }
+    }
+
     async function callApiPost(payload) {
       if (!API_URL || API_URL.includes("請把剛剛複製的")) {
         alert("請先在程式碼裡填入 Google Apps Script 網址！");
@@ -957,14 +1081,20 @@
           return false;
         }
         if (data && (data.status === "ok" || data.ok === true)) {
+          lastSignature = "";   // 讓下次同步一定重新套用雲端資料
           setStatus(isLocked ? "已鎖定（僅檢視）" : "已儲存到雲端");
           return true;
+        }
+        if (data && data.message) {
+          setStatus("未儲存，已還原", "err");
+          showToast(data.message, "err");
+          return false;
         }
         throw new Error("寫入失敗");
       } catch (e) {
         console.error(e);
-        setStatus("儲存失敗，已還原", "err");
-        showToast("儲存失敗（可能是網路不穩），這次的修改沒有儲存，畫面已還原，請再試一次。", "err");
+        setStatus("無法確認是否已儲存", "err");
+        showToast("連線不穩，無法確認這次修改是否已儲存。正在重抓最新資料，請以更新後的畫面為準。", "err");
         return false;
       } finally {
         pendingSaves--;
@@ -1063,6 +1193,7 @@
         nurses = prev;
         renderNurseTags();
         renderTable();
+        resyncAfterFailure();
       }
     }
 
@@ -1090,6 +1221,7 @@
               nurses = prev;
               renderNurseTags();
               renderTable();
+              resyncAfterFailure();
             }
           });
           span.appendChild(btn);
@@ -1097,6 +1229,105 @@
 
         nurseTagsEl.appendChild(span);
       });
+    }
+
+    /* ---------- 不可排班日期 ---------- */
+    function renderLeaves() {
+      leaveForm.hidden = !leaveSupported;
+      leaveNote.textContent = leaveSupported
+        ? "開始日和結束日都算在內。已經排好的班不會自動刪除，會在表格標紅，請管理員改派。"
+        : "後端尚未更新，這個功能暫時不能使用。請先更新並部署 Apps Script。";
+
+      const prevName = leaveNameSelect.value;
+      leaveNameSelect.innerHTML = "";
+      const names = nurses.includes(PINGTUNG_NURSE) ? nurses : [...nurses, PINGTUNG_NURSE];
+      names.forEach(name => {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        leaveNameSelect.appendChild(opt);
+      });
+      if (names.includes(prevName)) leaveNameSelect.value = prevName;
+
+      leaveTagsEl.innerHTML = "";
+      if (!leaveSupported) return;
+      const t = new Date();
+      const today = `${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}`;
+      const monthStart = `${getYM()}-01`;
+      const since = monthStart < today ? monthStart : today;   // 往前翻月份時，也看得到當月的舊登記
+      const list = leaves.filter(l => l.end >= since).sort((a, b) => a.start.localeCompare(b.start));
+      if (list.length === 0) {
+        leaveTagsEl.innerHTML = '<span style="color:#888;font-size:13px;">目前沒有登記</span>';
+        return;
+      }
+      list.forEach(item => {
+        const span = document.createElement("span");
+        span.className = "tag leave-tag";
+        span.textContent = `${item.name} ${item.start.replace(/-/g, "/")}～${item.end.replace(/-/g, "/")}`;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = "×";
+        btn.title = "刪除";
+        btn.disabled = isLocked;
+        btn.addEventListener("click", async () => {
+          if (!isAdmin || isLocked) return;
+          if (!confirm(`確定要刪除 ${item.name} ${item.start}～${item.end} 的登記嗎？`)) return;
+          await changeLeaves(leaves.filter(l => l !== item), { action: "deleteLeave", ...item });
+        });
+        span.appendChild(btn);
+        leaveTagsEl.appendChild(span);
+      });
+    }
+
+    async function changeLeaves(next, payload) {
+      const prev = leaves;
+      leaves = next;
+      renderLeaves();
+      renderTable();
+      const ok = await callApiPost(payload);
+      if (!ok) {
+        leaves = prev;
+        renderLeaves();
+        renderTable();
+        resyncAfterFailure();
+      }
+      return ok;
+    }
+
+    async function addLeaveAction() {
+      if (!isAdmin || isLocked || !leaveSupported) return;
+      const item = { name: leaveNameSelect.value, start: leaveStartInput.value, end: leaveEndInput.value };
+      if (!item.name || !item.start || !item.end) {
+        alert("請選擇姓名、開始日和結束日！");
+        return;
+      }
+      if (item.end < item.start) {
+        alert("結束日不能早於開始日！");
+        return;
+      }
+      if (leaves.some(l => l.name === item.name && l.start === item.start && l.end === item.end)) {
+        alert("這段日期已經登記過了！");
+        return;
+      }
+      const ok = await changeLeaves([...leaves, item], { action: "saveLeave", ...item });
+      if (!ok) return;
+      leaveStartInput.value = "";
+      leaveEndInput.value = "";
+
+      const groups = getGroups();
+      const booked = [];
+      Object.entries(monthSchedule).forEach(([day, dayData]) => {
+        const ymd = `${loadedYm}-${pad2(day)}`;
+        if (ymd < item.start || ymd > item.end) return;
+        groups.forEach(g => {
+          if (cleanName(dayData[g]) === cleanName(item.name)) booked.push(`${day} 日 ${g} 組`);
+        });
+      });
+      if (booked.length > 0) {
+        showToast(`已登記。${item.name} 本月已排在：${booked.join("、")}，請改派。`, "err");
+      } else {
+        showToast("已登記不可排班日期", "ok");
+      }
     }
 
     /* ---------- 假日 ---------- */
@@ -1111,6 +1342,7 @@
         if (had) cloudHolidays[ymd] = prev; else delete cloudHolidays[ymd];
         renderMonthHolidays();
         renderTable();
+        resyncAfterFailure();
       }
     }
 
@@ -1209,6 +1441,8 @@
         const isWeekend = wIdx === 0 || wIdx === 6;
         const holidayName = getHolidayName(year, month, day);
         const dayStr = String(day);
+        const ymd = `${year}-${pad2(month)}-${pad2(day)}`;
+        const offToday = namesOffOn(ymd);
 
         if (!monthSchedule[dayStr]) monthSchedule[dayStr] = {};
         const dayData = monthSchedule[dayStr];
@@ -1253,6 +1487,10 @@
           if (isDuplicateToday) {
             td.classList.add("conflict-cell");
           }
+          const isOffToday = Boolean(currentVal) && offToday.has(cleanName(currentVal));
+          if (isOffToday) {
+            td.classList.add("leave-cell");
+          }
 
           const takenByOthers = new Set();
           groups.forEach(g => {
@@ -1261,10 +1499,22 @@
             }
           });
 
-          // 檢查 F、G 組當天是否已經有人選走「怡玫」
-          const isYimeiTakenByPtGroup = Array.from(PINGTUNG_GROUPS).some(
-            ptG => ptG !== group && dayData[ptG] === PINGTUNG_NURSE
-          );
+          // 加入一個人名選項；規則不允許的人不顯示，不可排班的人顯示為灰色
+          const addNameOption = (name, suffix) => {
+            const isCurrent = name === currentVal;
+            const isOff = offToday.has(cleanName(name));
+            if (!isCurrent && !isOff && checkCellRule(dayData, group, name, ymd)) return;
+
+            const opt = document.createElement("option");
+            opt.value = name;
+            opt.textContent = name;
+            if (isOff) opt.textContent = `${name}（${LEAVE_LABEL}）`;
+            else if (!isCurrent && takenByOthers.has(name)) opt.textContent = `${name}（已排/支援）`;
+            else if (suffix) opt.textContent = `${name}${suffix}`;
+            if (isCurrent) opt.selected = true;
+            else if (isOff) opt.disabled = true;
+            select.appendChild(opt);
+          };
 
           const blankOpt = document.createElement("option");
           blankOpt.value = "";
@@ -1274,22 +1524,8 @@
 
           if (isPtGroup) {
             // F、G 組（屏東）：僅提供「-- 未排 --」、「怡玫」及「其他（自行輸入名字）...」
-            const isYimeiTaken = takenByOthers.has(PINGTUNG_NURSE) && currentVal !== PINGTUNG_NURSE;
-            if (!isYimeiTaken || allowCrossGroupSupport) {
-              const yimeiOpt = document.createElement("option");
-              yimeiOpt.value = PINGTUNG_NURSE;
-              yimeiOpt.textContent = isYimeiTaken ? `${PINGTUNG_NURSE}（已排/支援）` : PINGTUNG_NURSE;
-              if (currentVal === PINGTUNG_NURSE) yimeiOpt.selected = true;
-              select.appendChild(yimeiOpt);
-            }
-
-            if (currentVal && currentVal !== PINGTUNG_NURSE) {
-              const customCurrentOpt = document.createElement("option");
-              customCurrentOpt.value = currentVal;
-              customCurrentOpt.textContent = `${currentVal}（臨時）`;
-              customCurrentOpt.selected = true;
-              select.appendChild(customCurrentOpt);
-            }
+            addNameOption(PINGTUNG_NURSE);
+            if (currentVal && currentVal !== PINGTUNG_NURSE) addNameOption(currentVal, "（臨時）");
 
             const customTriggerOpt = document.createElement("option");
             customTriggerOpt.value = CUSTOM_OPTION_VALUE;
@@ -1298,34 +1534,11 @@
           } else {
             // 其他組：A～D 只有在其他名字都被選走時才開放「怡玫」；
             // E 組平時可直接選「怡玫」，但若 F、G 組已選走「怡玫」則 E 組也不可選（除非開啟允許跨組支援）
-            const otherNames = nurses.filter(n => n !== PINGTUNG_NURSE);
-            const allOtherNamesTaken =
-              otherNames.length > 0 && otherNames.every(n => takenByOthers.has(n));
-
             const choices = [...nurses];
             if (currentVal && !choices.includes(currentVal)) {
               choices.unshift(currentVal);
             }
-
-            choices.forEach(name => {
-              if (name === PINGTUNG_NURSE && name !== currentVal) {
-                if (isYimeiTakenByPtGroup && !allowCrossGroupSupport) {
-                  return;
-                }
-                if (!PINGTUNG_OPEN_GROUPS.has(group) && !allOtherNamesTaken && !allowCrossGroupSupport) {
-                  return;
-                }
-              }
-
-              const isTaken = takenByOthers.has(name) && name !== currentVal;
-              if (isTaken && !allowCrossGroupSupport) return;
-
-              const opt = document.createElement("option");
-              opt.value = name;
-              opt.textContent = isTaken ? `${name}（已排/支援）` : name;
-              if (name === currentVal) opt.selected = true;
-              select.appendChild(opt);
-            });
+            choices.forEach(name => addNameOption(name));
           }
 
           const isReadOnlyCell = isLocked || !dataReady;
@@ -1344,22 +1557,24 @@
                 renderTable();
                 return;
               }
-              nextVal = inputName.trim();
-
-              // 自行輸入名字時，先檢查當天其他組是否已排同一人
-              if (takenByOthers.has(nextVal) && !allowCrossGroupSupport) {
-                showToast(`「${nextVal}」今天已經被其他組排班了；如需跨組支援，請先由管理員開啟「允許跨組支援」。`, "err");
-                renderTable();
-                return;
-              }
+              nextVal = canonName(inputName, nurses);
             }
 
-            const cellYm = ymNow;
             const prevVal = (monthSchedule[dayStr] && monthSchedule[dayStr][group]) || "";
             if (nextVal === prevVal) {
               renderTable();
               return;
             }
+
+            // 儲存前用最新畫面資料再檢查一次
+            const ruleMsg = checkCellRule(monthSchedule[dayStr] || {}, group, nextVal, ymd);
+            if (ruleMsg) {
+              showToast(ruleMsg, "err");
+              renderTable();
+              return;
+            }
+
+            const cellYm = ymNow;
 
             if (!monthSchedule[dayStr]) monthSchedule[dayStr] = {};
             monthSchedule[dayStr][group] = nextVal;
@@ -1380,8 +1595,7 @@
                 monthSchedule[dayStr][group] = prevVal;
                 renderTable();
               }
-              lastWriteDoneAt = 0;
-              callApiGet(true, true);
+              resyncAfterFailure();
             }
           });
 
@@ -1397,8 +1611,15 @@
           if (isDuplicateToday) {
             const warnSpan = document.createElement("span");
             warnSpan.className = "conflict-note";
-            warnSpan.textContent = "⚠ 跨組支援中";
+            warnSpan.textContent = allowCrossGroupSupport ? "⚠ 跨組支援中" : "⚠ 重複排班";
             td.appendChild(warnSpan);
+          }
+
+          if (isOffToday) {
+            const leaveSpan = document.createElement("span");
+            leaveSpan.className = "leave-note";
+            leaveSpan.textContent = `⚠ 這天${LEAVE_LABEL}，請改派`;
+            td.appendChild(leaveSpan);
           }
 
           tr.appendChild(td);
@@ -1407,7 +1628,7 @@
         // 當日剩餘可用人力提示欄
         const tdAvail = document.createElement("td");
         tdAvail.className = "avail-cell";
-        const available = nurses.filter(n => !countsByNurse[n]);
+        const available = nurses.filter(n => !countsByNurse[n] && !offToday.has(cleanName(n)));
         const conflicts = Object.entries(countsByNurse)
           .filter(([, cnt]) => cnt > 1)
           .map(([name, cnt]) => `${name}×${cnt}`);
@@ -1424,7 +1645,7 @@
         if (conflicts.length > 0) {
           const cDiv = document.createElement("div");
           cDiv.className = "conflict-note";
-          cDiv.textContent = `支援警示：${conflicts.join("、")}`;
+          cDiv.textContent = `${allowCrossGroupSupport ? "支援警示" : "重複警示"}：${conflicts.join("、")}`;
           tdAvail.appendChild(cDiv);
         }
         tr.appendChild(tdAvail);
@@ -1436,6 +1657,7 @@
     function renderAll() {
       applyLockUI();
       renderNurseTags();
+      renderLeaves();
       renderMonthHolidays();
       renderTable();
       updateTableNotice();
@@ -1601,6 +1823,7 @@
         allowCrossGroupSupport = prev;
         allowSupportToggle.checked = prev;
         renderTable();
+        resyncAfterFailure();
       }
     });
 
@@ -1612,6 +1835,8 @@
         isLocked = targetLock;
         renderAll();
         setStatus(isLocked ? "已鎖定（僅檢視）" : "已開放編輯");
+      } else {
+        resyncAfterFailure();
       }
     });
 
@@ -1627,6 +1852,7 @@
       if (!isAdmin || isLocked) return;
       const ok = await callApiPost({ action: "saveStaff", staffText: nurses.join(", ") });
       if (ok) showToast("名單已儲存到雲端", "ok");
+      else resyncAfterFailure();
     });
 
     document.getElementById("addGroupBtn").addEventListener("click", async () => {
@@ -1638,6 +1864,7 @@
       if (!ok) {
         groupCount = prev;
         renderTable();
+        resyncAfterFailure();
       }
     });
 
@@ -1655,8 +1882,11 @@
       if (!ok) {
         groupCount = prev;
         renderTable();
+        resyncAfterFailure();
       }
     });
+
+    addLeaveBtn.addEventListener("click", addLeaveAction);
 
     document.getElementById("addHolidayBtn").addEventListener("click", async () => {
       if (!isAdmin || isLocked) return;
@@ -1684,9 +1914,12 @@
       monthSchedule = {};
       renderTable();
       const ok = await callApiPost({ action: "clearMonth", ym: cellYm });
-      if (!ok && loadedYm === cellYm && getYM() === cellYm) {
-        monthSchedule = prevSchedule;
-        renderTable();
+      if (!ok) {
+        if (loadedYm === cellYm && getYM() === cellYm) {
+          monthSchedule = prevSchedule;
+          renderTable();
+        }
+        resyncAfterFailure();
       }
     });
 
